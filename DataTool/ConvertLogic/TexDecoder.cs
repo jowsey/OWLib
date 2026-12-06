@@ -47,7 +47,7 @@ public class TexDecoder {
     public uint Surfaces { get; set; }
     private teTexture Texture { get; set; }
 
-    private readonly int BytesPerOutputSurface;
+    internal readonly int BytesPerOutputSurface;
 
     public TexDecoder(teTexture texture, bool grayscale) {
         Texture = texture;

@@ -13,6 +13,7 @@ using DataTool.Helper;
 using DataTool.ToolLogic.Extract;
 using DirectXTexNet;
 using RevorbStd;
+using Sdcb.SimdCodecs.Png;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.ColorSpaces.Conversion;
 using SixLabors.ImageSharp.Formats.Png;
@@ -859,6 +860,26 @@ public static class Combo {
     private static void ConvertTexture(teTexture texture, bool splitMultiSurface, bool createMultiSurfaceSheet, bool grayscale, string filePath, string convertType) {
         var tex = new TexDecoder(texture, grayscale);
 
+        // encode straight from the decoder's packed RGBA buffer
+        if (convertType == "png") {
+            if (splitMultiSurface) {
+                for (var surfaceNr = 0; surfaceNr < tex.Surfaces; ++surfaceNr) {
+                    var surfacePath = surfaceNr == 0 ? filePath : $"{filePath}_{surfaceNr}";
+                    SaveTexDirect(tex.PixelData.AsSpan(tex.BytesPerOutputSurface * surfaceNr, tex.BytesPerOutputSurface),
+                        texture.Header.Width, texture.Header.Height, surfacePath, convertType);
+                }
+                return;
+            }
+            if (createMultiSurfaceSheet) {
+                SaveTexDirect(tex.PixelData, texture.Header.Width, texture.Header.Height * (int) tex.Surfaces, filePath, convertType);
+                return;
+            }
+            if (tex.Surfaces == 1) {
+                SaveTexDirect(tex.PixelData, texture.Header.Width, texture.Header.Height, filePath, convertType);
+                return;
+            }
+        }
+
         if (splitMultiSurface) {
             for (var surfaceNr = 0; surfaceNr < tex.Surfaces; ++surfaceNr) {
                 using var surface = tex.GetFrame(surfaceNr);
@@ -890,6 +911,13 @@ public static class Combo {
                 break;
             }
         }
+    }
+
+    private static void SaveTexDirect(ReadOnlySpan<byte> pixels, int width, int height, string path, string convertType) {
+        var finalPath = $"{path}.{convertType}";
+        CreateDirectoryFromFile(finalPath);
+        File.WriteAllBytes(finalPath, PngWriter.Encode(pixels, width, height,
+            new PngWriteOptions { CompressionLevel = CompressionLevel.Optimal, ParallelFragments = 8 }));
     }
 
     private static void ConvertDDS(teTexture texture, string filePath, string convertType, bool splitMultiSurface) {
