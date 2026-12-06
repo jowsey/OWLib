@@ -1,3 +1,8 @@
+> [!NOTE]
+> Fair warning: This is a vibe fork, courtesy of my locally-running Qwen4 instance, with the goal of improving extraction performance. It has not been rigorously tested. I've made a best effort to keep outputs reasonably identical and whatnot, but no promises.
+
+---
+
 # DataTool - OWLib [![Build Status](https://github.com/overtools/OWLib/actions/workflows/dotnet.yml/badge.svg)](https://github.com/overtools/OWLib/actions/workflows/dotnet.yml) [![Discord](https://img.shields.io/discord/346445737367699456.svg?label=&logo=discord&logoColor=ffffff&color=7389D8&labelColor=6A7EC2)](https://discord.gg/XM93ZdB)
 
 Series of programs (tools) to interact with the Overwatch files.
