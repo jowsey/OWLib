@@ -838,7 +838,10 @@ public static class Combo {
 
                 if (useTextureDecoder) {
                     try {
-                        ConvertTexture(texture, splitMultiSurface, createMultiSurfaceSheet, grayscale, filePath, convertType);
+                        var cacheKey = convertType == "png"
+                            ? GetTextureCacheKey(flags, textureGUID, convertType, splitMultiSurface, createMultiSurfaceSheet, grayscale, processIcon)
+                            : null;
+                        ConvertTexture(texture, splitMultiSurface, createMultiSurfaceSheet, grayscale, filePath, convertType, cacheKey);
                         return;
                     } catch(Exception e) {
                         Logger.Warn("Combo", $"Failed to convert {Path.GetFileName(filePath)} using AssetRipper: {e.Message}");
@@ -857,7 +860,11 @@ public static class Combo {
         }
     }
 
-    private static void ConvertTexture(teTexture texture, bool splitMultiSurface, bool createMultiSurfaceSheet, bool grayscale, string filePath, string convertType) {
+    private static void ConvertTexture(teTexture texture, bool splitMultiSurface, bool createMultiSurfaceSheet, bool grayscale, string filePath, string convertType, string cacheKey) {
+        if (cacheKey != null && TryLinkCachedTexture(texture, filePath, convertType, splitMultiSurface, cacheKey)) {
+            return;
+        }
+
         var tex = new TexDecoder(texture, grayscale);
 
         // encode straight from the decoder's packed RGBA buffer
@@ -865,17 +872,18 @@ public static class Combo {
             if (splitMultiSurface) {
                 for (var surfaceNr = 0; surfaceNr < tex.Surfaces; ++surfaceNr) {
                     var surfacePath = surfaceNr == 0 ? filePath : $"{filePath}_{surfaceNr}";
+                    var surfaceCache = cacheKey == null ? null : (surfaceNr == 0 ? cacheKey : $"{cacheKey}_{surfaceNr}");
                     SaveTexDirect(tex.PixelData.AsSpan(tex.BytesPerOutputSurface * surfaceNr, tex.BytesPerOutputSurface),
-                        texture.Header.Width, texture.Header.Height, surfacePath, convertType);
+                        texture.Header.Width, texture.Header.Height, surfacePath, convertType, surfaceCache);
                 }
                 return;
             }
             if (createMultiSurfaceSheet) {
-                SaveTexDirect(tex.PixelData, texture.Header.Width, texture.Header.Height * (int) tex.Surfaces, filePath, convertType);
+                SaveTexDirect(tex.PixelData, texture.Header.Width, texture.Header.Height * (int) tex.Surfaces, filePath, convertType, cacheKey);
                 return;
             }
             if (tex.Surfaces == 1) {
-                SaveTexDirect(tex.PixelData, texture.Header.Width, texture.Header.Height, filePath, convertType);
+                SaveTexDirect(tex.PixelData, texture.Header.Width, texture.Header.Height, filePath, convertType, cacheKey);
                 return;
             }
         }
@@ -913,11 +921,76 @@ public static class Combo {
         }
     }
 
-    private static void SaveTexDirect(ReadOnlySpan<byte> pixels, int width, int height, string path, string convertType) {
+    private const string TextureCacheFingerprint = "sdcb-optimal-8f-v1";
+    private static string TextureCacheDir;
+
+    private static string GetTextureCacheKey(ICLIFlags flags, ulong textureGUID, string convertType,
+            bool splitMultiSurface, bool createMultiSurfaceSheet, bool grayscale, bool processIcon) {
+        if (TextureCacheDir == null) {
+            if (flags is not ExtractFlags extractFlags) return null;
+            TextureCacheDir = Path.GetFullPath(Path.Combine(extractFlags.OutputPath, "texcache"));
+            Directory.CreateDirectory(TextureCacheDir);
+        }
+        var key = $"{Program.BuildVersion}_{TextureCacheFingerprint}_{textureGUID:X16}_{convertType}_{splitMultiSurface}_{createMultiSurfaceSheet}_{grayscale}_{processIcon}";
+        return Path.Combine(TextureCacheDir, key);
+    }
+
+    private static bool TryLinkCachedTexture(teTexture texture, string filePath, string convertType,
+            bool splitMultiSurface, string cacheKey) {
+        var surfaceCount = splitMultiSurface ? (int) texture.Header.Surfaces : 1;
+        try {
+            for (var i = 0; i < surfaceCount; i++) {
+                var cachePath = i == 0 ? cacheKey : $"{cacheKey}_{i}";
+                if (!File.Exists(cachePath)) return false; // partial cache: re-encode
+                var destPath = splitMultiSurface && i > 0 ? $"{filePath}_{i}.{convertType}" : $"{filePath}.{convertType}";
+                TryLinkOrCopy(cachePath, destPath);
+            }
+            return true;
+        } catch (Exception e) {
+            Logger.Warn("Combo", $"texture cache link failed for {Path.GetFileName(cacheKey)}: {e.Message}");
+            return false;
+        }
+    }
+
+    private static void SaveTexDirect(ReadOnlySpan<byte> pixels, int width, int height, string path, string convertType, string cachePath) {
         var finalPath = $"{path}.{convertType}";
         CreateDirectoryFromFile(finalPath);
-        File.WriteAllBytes(finalPath, PngWriter.Encode(pixels, width, height,
-            new PngWriteOptions { CompressionLevel = CompressionLevel.Optimal, ParallelFragments = 8 }));
+        var encoded = PngWriter.Encode(pixels, width, height,
+            new PngWriteOptions { CompressionLevel = CompressionLevel.Optimal, ParallelFragments = 8 });
+
+        if (cachePath == null) {
+            File.WriteAllBytes(finalPath, encoded);
+            return;
+        }
+
+        // same key = same bytes: publish once, then hardlink
+        try {
+            if (!File.Exists(cachePath)) {
+                var tmpPath = $"{cachePath}.{Environment.ProcessId}.tmp";
+                File.WriteAllBytes(tmpPath, encoded);
+                try {
+                    File.Move(tmpPath, cachePath); // atomic claim; throws if already published
+                } catch (IOException) {
+                    File.Delete(tmpPath);
+                }
+            }
+            TryLinkOrCopy(cachePath, finalPath);
+        } catch (Exception e) {
+            Logger.Warn("Combo", $"texture cache failed for {Path.GetFileName(cachePath)}: {e.Message}");
+            File.WriteAllBytes(finalPath, encoded);
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern bool CreateHardLink(string fileName, string existingFileName, IntPtr lpSecurityAttributes);
+
+    private static void TryLinkOrCopy(string source, string destination) {
+        try {
+            File.Delete(destination); // clears stale or self-referential dests
+        } catch (IOException) {
+        }
+        if (CreateHardLink(destination, source, IntPtr.Zero)) return;
+        File.Copy(source, destination, true);
     }
 
     private static void ConvertDDS(teTexture texture, string filePath, string convertType, bool splitMultiSurface) {
