@@ -773,9 +773,13 @@ public static class Combo {
         if (!convertTextures) {
             teTexture texture;
             using (Stream textureStream = OpenFile(textureGUID)) {
+                if (textureStream == null) return;
+                // teTexture takes ownership of the stream, so reopen it for the raw write
                 texture = new teTexture(textureStream, true);
-                textureStream.Position = 0;
-                WriteFile(textureStream, $"{filePath}.004");
+            }
+
+            using (Stream rawStream = OpenFile(textureGUID)) {
+                WriteFile(rawStream, $"{filePath}.004");
             }
 
             if (!texture.PayloadRequired) return;
